@@ -57,6 +57,15 @@
   .hint { color: var(--muted); font-size: 13px; margin-top: 4px; word-break: break-all; }
   .hint:empty { display: none; }
 
+  /* gợi ý nhanh cho ô ghi chú */
+  .chips { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 8px; }
+  .chips-lbl { color: var(--muted); font-size: 13px; }
+  .chip {
+    font: inherit; font-size: 14px; cursor: pointer; padding: 6px 14px; border-radius: 99px;
+    border: 1px solid var(--line); background: var(--surface); color: var(--ink);
+  }
+  .chip:hover { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+
   .plats { display: flex; gap: 10px; flex-wrap: wrap; }
   .plat {
     display: flex; align-items: center; gap: 9px; cursor: pointer;
@@ -189,6 +198,7 @@
     .plats { gap: 6px; }
     .plats .plat { flex: 1 1 0; justify-content: center; padding: 11px 6px; gap: 6px; font-size: 14px; }
     .plat svg { width: 20px; height: 20px; }
+    .chip { padding: 9px 16px; font-size: 15px; }
     .actions .btn.primary { flex: 1 1 100%; padding: 13px 22px; }
     .actions .btn.ghost { flex: 1 1 100%; padding: 13px 22px; }
 
@@ -265,7 +275,7 @@
 <div class="login" id="login" hidden>
   <div class="login-box">
     <h2>Đăng nhập</h2>
-    <p>Nhập mật khẩu (TOKEN) bạn đã đặt trong Google Apps Script.</p>
+    <p>Nhập mật khẩu in trong cửa sổ server (lưu ở file <b>token.txt</b> cạnh server.js). Lần đầu chạy, server tự sinh mật khẩu.</p>
     <input type="password" id="pw" autocomplete="current-password" placeholder="Mật khẩu">
     <label class="remember"><input type="checkbox" id="remember"> Ghi nhớ trên thiết bị này</label>
     <button class="btn primary" id="loginBtn" type="button">Đăng nhập</button>
@@ -329,6 +339,11 @@
       <div class="full">
         <label class="lbl" for="note">Ghi chú</label>
         <textarea id="note" placeholder="Ghi chú thêm về khách, giao hàng, yêu cầu riêng..."></textarea>
+        <div class="chips" aria-label="Gợi ý ghi chú">
+          <span class="chips-lbl">Gợi ý:</span>
+          <button type="button" class="chip" data-note="ck cả ship">ck cả ship</button>
+          <button type="button" class="chip" data-note="trc đó có order">trc đó có order</button>
+        </div>
       </div>
 
       <div class="full clockline" id="clockLine"></div>
@@ -397,8 +412,8 @@
 <div class="toast" id="toast" role="status" hidden></div>
 
 <script>
-// ===== CẤU HÌNH: dán URL Apps Script (kết thúc bằng /exec) vào đây =====
-const SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbxKqeG1Xhd_ycHLgFre3g-1vILXGInjmniIlQeUcINAWeMfR2J3-u_dlbUBqaXHpUlQ/exec';
+// ===== Bản LOCAL: server Node (server.js) serve chính file này và trả lời ở /api cùng origin =====
+const SCRIPT_URL = '/api';
 
 const $ = (id) => document.getElementById(id);
 const PW_KEY = 'kh_pw';
@@ -483,13 +498,13 @@ async function call(action, payload, timeoutMs) {
     });
   } catch {
     if (ctrl && ctrl.signal.aborted) throw new Error('Máy chủ phản hồi quá chậm. Bấm "Tải lại" để đồng bộ dữ liệu.');
-    throw new Error('Không kết nối được tới Google. Kiểm tra mạng hoặc SCRIPT_URL.');
+    throw new Error('Không kết nối được tới server. Kiểm tra server.js đang chạy (start.bat) và mạng.');
   } finally {
     if (timer) clearTimeout(timer);
   }
   let data;
   try { data = await res.json(); }
-  catch { throw new Error('Google không trả về dữ liệu hợp lệ. Kiểm tra bản triển khai: quyền "Bất kỳ ai" và URL kết thúc bằng /exec.'); }
+  catch { throw new Error('Server không trả về dữ liệu hợp lệ. Kiểm tra cửa sổ server.js có báo lỗi không.'); }
   if (!data.ok) {
     const err = new Error(data.error || 'Có lỗi xảy ra');
     err.auth = data.error === 'Sai mật khẩu';
@@ -520,14 +535,14 @@ async function doLogin() {
   $('loginBtn').disabled = true;
   $('loginMsg').textContent = 'Đang kiểm tra...';
   try {
-    await call('auth'); // chỉ xác thực mật khẩu, không tải dữ liệu => nhanh
+    await call('auth', null, 15000); // chỉ xác thực mật khẩu, không tải dữ liệu => nhanh; có timeout để không treo mù
     storeSet(pw, $('remember').checked);
     const cached = isDirty() ? null : cacheGet();
     if (cached) {
       customers = sortList(cached); // đã có cache: vào ngay, không gọi list
     } else {
       $('loginMsg').textContent = 'Đang tải dữ liệu lần đầu...';
-      const d = await call('list'); // lần đầu trên thiết bị: tải một lần rồi lưu cache
+      const d = await call('list', null, 30000); // lần đầu trên thiết bị: tải một lần rồi lưu cache
       customers = sortList(d.rows);
       cacheSet(customers);
       clearDirty();
@@ -539,8 +554,7 @@ async function doLogin() {
     updateClock();
   } catch (e) {
     password = '';
-    $('loginMsg').textContent = e.auth ? 'Sai mật khẩu'
-      : (e.message === 'Hành động không hợp lệ' ? 'Backend chưa cập nhật: deploy Code.gs mới (New version) rồi thử lại.' : e.message);
+    $('loginMsg').textContent = e.auth ? 'Sai mật khẩu' : e.message;
   } finally {
     $('loginBtn').disabled = false;
   }
@@ -553,7 +567,7 @@ $('refreshBtn').addEventListener('click', refresh);
 async function load() {
   $('count').textContent = 'Đang tải dữ liệu...';
   try {
-    const d = await call('list');
+    const d = await call('list', null, 30000);
     customers = sortList(d.rows);
     cacheSet(customers);
     clearDirty();
@@ -578,6 +592,19 @@ async function refresh() {
   btn.textContent = 'Tải lại';
   if (err) toast('Tải lại thất bại: ' + (err.auth ? 'sai mật khẩu' : err.message));
   else toast('Tải lại thành công (' + customers.length + ' khách hàng)');
+}
+
+// Sau lỗi/timeout: server CÓ THỂ đã lưu xong => đọc lại sheet để web khớp sheet, không để lệch.
+// Đây vẫn là "chờ sheet xác nhận": lấy đúng trạng thái thật từ sheet, không tự đoán.
+async function reconcile() {
+  try {
+    const d = await call('list', null, 30000);
+    customers = sortList(d.rows);
+    cacheSet(customers);
+    clearDirty();
+    render();
+    toast('Đã đồng bộ lại từ sheet');
+  } catch (e) { /* giữ dirty + lỗi đã hiện; lần Tải lại sau sẽ đồng bộ */ }
 }
 
 // ---- Giờ: dd/MM/yyyy HH:mm (ví dụ 27/10/2026 14:35), theo múi giờ của thiết bị ----
@@ -697,6 +724,15 @@ function setPlatform(p) {
   document.querySelectorAll('.plat').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.p === p)));
 }
 
+// Gợi ý ghi chú: bấm là tự điền (ô đã có chữ thì xuống dòng thêm vào, không bị trùng)
+document.querySelectorAll('.chip').forEach((b) => b.addEventListener('click', () => {
+  const text = b.dataset.note;
+  const el = $('note');
+  const lines = el.value.split('\n').map((x) => x.trim());
+  if (!lines.includes(text)) el.value = el.value.trim() ? el.value.replace(/\s+$/, '') + '\n' + text : text;
+  el.focus();
+}));
+
 function resetForm() {
   editId = null;
   nameAuto = false;
@@ -744,6 +780,7 @@ $('saveBtn').addEventListener('click', async () => {
     render();
   } catch (e) {
     handleErr(e);
+    reconcile(); // server có thể đã lưu dù client timeout => kéo lại cho khớp sheet
   } finally {
     working = false;
     $('saveBtn').disabled = false;
@@ -791,11 +828,11 @@ async function del(id) {
     if (editId === id) resetForm();
     render();
     toast('Đã xóa khách hàng');
-  } catch (e) { handleErr(e); }
+  } catch (e) { handleErr(e); reconcile(); }
   finally { working = false; }
 }
 
-// Chuyển khách giữa 3 danh sách: pending / ordered / arrived
+// Chuyển khách giữa 3 danh sách: pending / ordered / arrived (sheet chuyển dòng sang tab tương ứng)
 async function setStatus(id, status) {
   if (working) return;
   const c = customers.find((x) => x.id === id);
@@ -805,7 +842,7 @@ async function setStatus(id, status) {
   if (btn) { btn.disabled = true; btn.textContent = 'Đang lưu...'; }
   markDirty();
   try {
-    const d = await call('status', { id, status, from: c.status }, 30000); // chờ sheet ghi xong, trả về dòng đã lưu; from giúp backend quét đúng 1 tab
+    const d = await call('status', { id, status, from: c.status }, 30000); // chờ sheet ghi xong, trả về dòng đã lưu; from giúp backend quét đúng tab
     const i = customers.findIndex((x) => x.id === id);
     if (i >= 0) customers[i] = d.row;
     cacheSet(customers);
